@@ -689,12 +689,25 @@ const Player = {
   score: null, events: [], measureBeats: 4, totalBeats: 0, measureStarts: [],
   playing: false, startCtxTime: 0, startBeat: 0, positionBeat: 0,
   schedulerTimer: null, uiTimer: null, nextEventIdx: 0, nextClickBeat: 0,
-  mutedAll: false,
+  mutedAll: false, playToken: 0,
 
+  /* iOS 17+：宣告 playback 工作階段，聲音可不受靜音開關影響 */
+  setPlaybackSession() {
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = 'playback';
+    } catch (e) { /* 舊版 iOS 無此 API，忽略 */ }
+  },
   ensureCtx() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    this.setPlaybackSession();
+    if (this.ctx) return this.ctx;
     const AC = window.AudioContext || window.webkitAudioContext;
     this.ctx = new AC();
+    // iOS 來電/切換 App 後 ctx 會變 'interrupted'，播放中自動嘗試恢復
+    this.ctx.onstatechange = () => {
+      if (this.playing && this.ctx.state !== 'running') {
+        try { this.ctx.resume(); } catch (e) { /* 下次按播放再試 */ }
+      }
+    };
     this.master = this.ctx.createGain(); this.master.gain.value = 0.9;
     // 簡易演奏廳殘響
     const convolver = this.ctx.createConvolver();
@@ -707,6 +720,40 @@ const Player = {
     this.clickGain = this.ctx.createGain(); this.clickGain.connect(this.master);
     this.applyVolumes();
     this.loadSamples();
+    return this.ctx;
+  },
+  /* 必須在使用者手勢（click）內同步呼叫：iOS 要求在手勢內
+     建立/恢復 AudioContext 並實際播放一段聲音，否則之後排程的
+     音符全部無聲。回傳 resume 的 promise，play() 會等它完成
+     才開始排程，避免 ctx 還 suspended 時 currentTime 凍結、
+     事件時間錯位被跳過。 */
+  unlockAudio() {
+    const ctx = this.ensureCtx();
+    let resumePromise = Promise.resolve();
+    if (ctx.state !== 'running') { // 'suspended' 或 iOS 特有的 'interrupted'
+      try { resumePromise = Promise.resolve(ctx.resume()); }
+      catch (e) { resumePromise = Promise.resolve(); }
+    }
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = ctx.createBuffer(1, 1, ctx.sampleRate); // 1 sample 靜音
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch (e) { /* unlock 失敗仍靠 resume */ }
+    return resumePromise;
+  },
+  /* 舊版 iOS Safari 的 decodeAudioData 只支援 callback 寫法，
+     promise 寫法會回傳 undefined 甚至丟錯；兩種都包裝。 */
+  decodeAudio(arrayBuffer) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const ok = buf => { if (!settled) { settled = true; resolve(buf); } };
+      const ng = err => { if (!settled) { settled = true; reject(err); } };
+      try {
+        const p = this.ctx.decodeAudioData(arrayBuffer, ok, ng);
+        if (p && typeof p.then === 'function') p.then(ok, ng);
+      } catch (e) { ng(e); }
+    });
   },
   impulse(duration, decay) {
     const rate = this.ctx.sampleRate, len = rate * duration;
@@ -727,8 +774,9 @@ const Player = {
       try {
         const resp = await fetch(`https://tonejs.github.io/audio/salamander/${name}.mp3`);
         if (!resp.ok) throw new Error(resp.status);
-        const buf = await this.ctx.decodeAudioData(await resp.arrayBuffer());
+        const buf = await this.decodeAudio(await resp.arrayBuffer());
         this.samples.set(name, buf); loaded++;
+        this.samplesReady = true; // 有取樣就先用，其餘音高暫用合成音
       } catch (e) { /* 單一取樣失敗就用鄰近音高補 */ }
     }));
     this.samplesReady = loaded > 0;
@@ -749,7 +797,9 @@ const Player = {
   },
   playNote(midi, time, durSec, hand, velocity) {
     const dest = hand === 'lh' ? this.lhGain : this.rhGain;
-    const found = this.samplesReady ? this.sampleFor(midi) : null;
+    const nearest = this.samplesReady ? this.sampleFor(midi) : null;
+    // 取樣還沒載齊時，離太遠的取樣變調會很怪，改用合成音備援
+    const found = nearest && Math.abs(nearest.midi - midi) <= 6 ? nearest : null;
     if (found) {
       const src = this.ctx.createBufferSource();
       src.buffer = this.samples.get(found.name);
@@ -798,9 +848,14 @@ const Player = {
   applyVolumes() {
     if (!this.ctx) return;
     const mute = this.mutedAll ? 0 : 1;
-    this.rhGain.gain.value = mute * (state.mode === 'no-melody' ? 0 : $('#vol-rh').value / 100);
-    this.lhGain.gain.value = mute * (state.mode === 'no-accomp' ? 0 : $('#vol-lh').value / 100);
-    this.clickGain.gain.value = mute * ($('#vol-click').value / 100);
+    const vol = (id, fallback) => {
+      const el = $(id);
+      const v = el ? parseFloat(el.value) : NaN;
+      return (isFinite(v) ? v : fallback) / 100;
+    };
+    this.rhGain.gain.value = mute * (state.mode === 'no-melody' ? 0 : vol('#vol-rh', 90));
+    this.lhGain.gain.value = mute * (state.mode === 'no-accomp' ? 0 : vol('#vol-lh', 75));
+    this.clickGain.gain.value = mute * vol('#vol-click', 50);
   },
   load(score) {
     this.stop();
@@ -867,8 +922,18 @@ const Player = {
       Math.max(0, this.measureStarts.length - 1));
   },
   async play() {
-    this.ensureCtx();
+    // 同步段（手勢內）：先 unlock，之後才 await，避免 iOS 判定非手勢觸發
+    const token = ++this.playToken;
+    const resumed = this.unlockAudio();
     this.buildEvents(); // 移調／模式可能已變
+    // 等 ctx 真的 running 再用 currentTime 排程；逾時也繼續排，
+    // 音符會在 ctx 恢復後依序響起，不會整段被跳過
+    await Promise.race([
+      resumed.catch(() => {}),
+      new Promise(r => setTimeout(r, 1500))
+    ]);
+    if (token !== this.playToken) return; // 等待期間已被暫停/停止/重播取代
+    this.applyVolumes();
     if (this.positionBeat >= this.totalBeats - 0.01) this.positionBeat = 0;
     const countIn = $('#opt-countin').checked && this.positionBeat === 0;
     const now = this.ctx.currentTime + 0.08;
@@ -926,6 +991,7 @@ const Player = {
     }
   },
   pause() {
+    this.playToken++; // 取消還在等 resume 的 play()
     this.positionBeat = clamp(this.currentBeat(), 0, this.totalBeats);
     this.playing = false;
     clearInterval(this.schedulerTimer); clearInterval(this.uiTimer);
@@ -933,6 +999,7 @@ const Player = {
     this.updateUI();
   },
   stop() {
+    this.playToken++;
     this.playing = false;
     this.positionBeat = 0;
     clearInterval(this.schedulerTimer); clearInterval(this.uiTimer);
