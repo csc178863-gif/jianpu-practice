@@ -109,6 +109,44 @@ function demoScore() {
   };
 }
 
+/* 內建譜（scores.js）：精簡音符陣列展開成一般格式；和聲音放 note.p */
+function builtinScores() {
+  const expand = arr => (arr || []).map(t => {
+    const n = note(t[0], t[1], t[2], t[3]);
+    if (Array.isArray(t[4]) && t[4].length)
+      n.p = t[4].map(q => ({ d: q[0], o: q[1] || 0, a: q[2] || 0 }));
+    return n;
+  });
+  return (window.JIANPU_BUILTIN || []).map(raw => ({
+    id: raw.id, title: raw.title, subtitle: raw.subtitle || '',
+    keyName: raw.keyName || 'C', tempo: raw.tempo || 76,
+    timeNum: raw.timeNum || 4, timeDen: raw.timeDen || 4, favorite: false,
+    images: [], builtin: true,
+    measures: (raw.measures || []).map(m => ({
+      number: m.number, section: m.section || '', chord: m.chord || '',
+      rh: expand(m.rh), lh: expand(m.lh)
+    })),
+    createdAt: Date.now(), updatedAt: Date.now()
+  }));
+}
+/* 補 seed 尚未種過的內建譜：既有訪客重整後看得到新譜；
+   已種過的 id 記在 localStorage，使用者刪掉內建譜不會再長回來；
+   只新增、不覆蓋或刪除使用者自己的譜。 */
+const LS_BUILTIN_SEEDED = 'jianpu.builtinSeeded.v1';
+async function seedBuiltinScores() {
+  let seeded = [];
+  try { seeded = JSON.parse(localStorage.getItem(LS_BUILTIN_SEEDED) || '[]'); } catch (e) {}
+  if (!Array.isArray(seeded)) seeded = [];
+  for (const b of builtinScores()) {
+    if (!seeded.includes(b.id) && !state.scores.some(s => s.id === b.id)) {
+      state.scores.unshift(b);
+      await saveScore(b);
+    }
+    if (!seeded.includes(b.id)) seeded.push(b.id);
+  }
+  try { localStorage.setItem(LS_BUILTIN_SEEDED, JSON.stringify(seeded)); } catch (e) {}
+}
+
 const state = {
   scores: [],
   current: null,          // 目前開啟的譜
@@ -191,9 +229,11 @@ function noteHTML(n, mi, hand, ni) {
   const under = lines ? `<span class="under">${'<i></i>'.repeat(lines)}</span>` : '<span class="under"></span>';
   const dashes = n.b > 1 ? ' <span class="dash">' + '— '.repeat(Math.min(3, Math.round(n.b) - 1)).trim() + '</span>' : '';
   const dot = (n.b === 1.5 || n.b === 0.75 || n.b === 3) ? '.' : '';
+  const extra = (n.p || []).map(q =>
+    '+' + (q.a === 1 ? '♯' : q.a === -1 ? '♭' : '') + q.d).join('');
   return `<span class="note" data-mi="${mi}" data-hand="${hand}" data-ni="${ni}" title="第 ${mi + 1} 小節">
     <span class="dots">${dotsTop}</span>
-    <span class="digit">${acc}${n.d}${dot}${dashes}</span>
+    <span class="digit">${acc}${n.d}${extra}${dot}${dashes}</span>
     ${under}
     <span class="dots">${dotsBot}</span>
   </span>`;
@@ -422,12 +462,21 @@ async function geminiRecognize(dataUrl) {
 }
 
 function sanitizeNote(n) {
-  return {
+  const out = {
     d: clamp(Math.round(Number(n.d) || 0), 0, 7),
     o: clamp(Math.round(Number(n.o) || 0), -2, 2),
     a: clamp(Math.round(Number(n.a) || 0), -1, 1),
     b: clamp(Number(n.b) || 1, 0.125, 8)
   };
+  if (Array.isArray(n.p) && n.p.length) {
+    out.p = n.p.map(q => ({
+      d: clamp(Math.round(Number(q.d) || 0), 0, 7),
+      o: clamp(Math.round(Number(q.o) || 0), -2, 2),
+      a: clamp(Math.round(Number(q.a) || 0), -1, 1)
+    })).filter(q => q.d >= 1);
+    if (!out.p.length) delete out.p;
+  }
+  return out;
 }
 function sanitizeMeasure(m) {
   return {
@@ -777,6 +826,12 @@ const Player = {
               beat: start + t, dur: n.b, hand,
               accent: t === 0
             });
+            for (const q of (n.p || [])) {
+              if (q.d >= 1 && q.d <= 7) this.events.push({
+                midi: degreeToMidi(q.d, q.o, q.a, hand),
+                beat: start + t, dur: n.b, hand, accent: false
+              });
+            }
           }
           t += n.b;
         }
@@ -1109,6 +1164,7 @@ function bindEvents() {
     state.scores = [demo];
     await saveScore(demo);
   }
+  await seedBuiltinScores();
   if (!PROXY_URL && !settings.key) {
     $('#library-hint').textContent =
       '本站尚未設定辨識代理：站長請部署 worker/ 並填 config.js；訪客也可點右上角 ⚙️ 自備 Gemini 金鑰（進階）。';
