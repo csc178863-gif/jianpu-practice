@@ -4,7 +4,7 @@ compatibility_date = "2025-01-01"
 
 [vars]
 # 改成你的 GitHub Pages 來源（只填網域，不要加路徑）；多個來源用逗號分隔
-ALLOWED_ORIGIN = "https://你的帳號.github.io"
+ALLOWED_ORIGIN = "https://csc178863-gif.github.io"
 GEMINI_MODEL = "gemini-2.5-flash"
 DAILY_CAP = "300"
 PER_IP_PER_MIN = "20"
