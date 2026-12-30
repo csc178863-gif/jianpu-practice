@@ -10,6 +10,21 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const ICON_HEART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.8 5.1a5 5 0 0 0-7.1 0L12 5.8l-.7-.7a5 5 0 1 0-7.1 7.1l7.8 7.8 7.8-7.8a5 5 0 0 0 0-7.1Z"/></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg>';
+const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5Z"/></svg>';
+const ICON_PAUSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+function setPlayIcon(playing) {
+  const btn = $('#btn-play');
+  if (btn) btn.innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
+}
+function setFavButton() {
+  const fav = $('#btn-fav');
+  if (!fav) return;
+  fav.innerHTML = ICON_HEART + '<span>收藏</span>';
+  fav.classList.toggle('fav-on', !!(state.current && state.current.favorite));
+}
+
 let toastTimer = null;
 function toast(msg) {
   const t = $('#toast');
@@ -157,7 +172,10 @@ const state = {
   picked: [],             // [{name, dataUrl}] 待辨識照片（累加）
   uploadTargetId: null,   // null=新譜；否則加入既有譜
   queue: [],              // 辨識佇列 strips
-  recognizing: false
+  recognizing: false,
+  libraryQuery: '',
+  favOnly: false,
+  pendingDeleteId: null
 };
 
 const settings = {
@@ -184,25 +202,63 @@ function captureInviteCodeFromUrl() {
 /* ================= 畫面切換 ================= */
 function show(view) {
   ['library', 'upload', 'score'].forEach(v => { $('#view-' + v).hidden = v !== view; });
+  document.body.classList.toggle('score-view', view === 'score');
   $('#player').hidden = view !== 'score';
   if (view !== 'score') Player.stop();
   window.scrollTo(0, 0);
 }
 function renderLibrary() {
   const list = $('#score-list');
-  const scores = [...state.scores].sort((a, b) =>
-    (b.favorite - a.favorite) || (b.updatedAt - a.updatedAt));
+  const q = state.libraryQuery.trim().toLowerCase();
+  const scores = [...state.scores]
+    .filter(s => !state.favOnly || s.favorite)
+    .filter(s => !q || `${s.title || ''} ${s.subtitle || ''}`.toLowerCase().includes(q))
+    .sort((a, b) => (b.favorite - a.favorite) || (b.updatedAt - a.updatedAt));
   $('#library-empty').hidden = scores.length > 0;
+  $('#library-empty').textContent = state.scores.length
+    ? '找不到符合的譜，換個關鍵字或取消收藏篩選。'
+    : '譜庫是空的，上傳第一首簡譜吧。';
   list.innerHTML = scores.map(s => `
-    <button class="score-card" data-open="${esc(s.id)}">
+    <article class="score-card" data-open="${esc(s.id)}" tabindex="0" role="button" aria-label="開啟${esc(s.title || '未命名')}">
       <div class="grow">
-        <div class="title">${s.favorite ? '<span class="star">★</span> ' : ''}${esc(s.title || '未命名')}</div>
+        <div class="title">${esc(s.title || '未命名')}</div>
         <div class="meta">${esc(s.subtitle || '')}${s.subtitle ? ' · ' : ''}1=${esc(s.keyName || 'C')} · 拍速 ${s.tempo || 76} · ${s.measures.length} 小節</div>
       </div>
-      <span aria-hidden="true">›</span>
-    </button>`).join('');
-  $$('[data-open]', list).forEach(el =>
-    el.addEventListener('click', () => openScore(el.dataset.open)));
+      <button class="card-icon-btn ${s.favorite ? 'fav-on' : ''}" data-card-fav="${esc(s.id)}" aria-label="${s.favorite ? '取消收藏' : '收藏'}">${ICON_HEART}</button>
+      ${state.pendingDeleteId === s.id
+        ? `<button class="confirm-delete" data-card-delete="${esc(s.id)}">確定刪除</button>`
+        : `<button class="card-icon-btn" data-card-delete="${esc(s.id)}" aria-label="刪除">${ICON_TRASH}</button>`}
+    </article>`).join('');
+  $$('[data-open]', list).forEach(el => {
+    el.addEventListener('click', () => openScore(el.dataset.open));
+    el.addEventListener('keydown', e => {
+      if (e.target.closest('button')) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openScore(el.dataset.open); }
+    });
+  });
+  $$('[data-card-fav]', list).forEach(btn => btn.addEventListener('click', async e => {
+    e.stopPropagation();
+    const score = state.scores.find(x => x.id === btn.dataset.cardFav);
+    if (!score) return;
+    score.favorite = !score.favorite;
+    await saveScore(score);
+    renderLibrary();
+    if (state.current && state.current.id === score.id) setFavButton();
+  }));
+  $$('[data-card-delete]', list).forEach(btn => btn.addEventListener('click', async e => {
+    e.stopPropagation();
+    const id = btn.dataset.cardDelete;
+    if (state.pendingDeleteId !== id) {
+      state.pendingDeleteId = id;
+      renderLibrary();
+      return;
+    }
+    state.pendingDeleteId = null;
+    await removeScore(id);
+    if (state.current && state.current.id === id) state.current = null;
+    renderLibrary();
+    toast('已刪除');
+  }));
 }
 
 /* ================= 譜面顯示 ================= */
@@ -221,23 +277,58 @@ function missingRanges(score) {
   if (start !== null) ranges.push([start, max]);
   return ranges;
 }
-function noteHTML(n, mi, hand, ni) {
-  const dotsTop = n.o > 0 ? '•'.repeat(Math.min(n.o, 3)) : '';
-  const dotsBot = n.o < 0 ? '•'.repeat(Math.min(-n.o, 3)) : '';
-  const acc = n.a === 1 ? '<span class="acc">♯</span>' : n.a === -1 ? '<span class="acc">♭</span>' : '';
-  const lines = n.b <= 0.25 ? 2 : n.b < 1 ? 1 : 0;
-  const under = lines ? `<span class="under">${'<i></i>'.repeat(lines)}</span>` : '<span class="under"></span>';
-  const dashes = n.b > 1 ? ' <span class="dash">' + '— '.repeat(Math.min(3, Math.round(n.b) - 1)).trim() + '</span>' : '';
-  const dot = (n.b === 1.5 || n.b === 0.75 || n.b === 3) ? '.' : '';
-  const extra = (n.p || []).map(q =>
-    '+' + (q.a === 1 ? '♯' : q.a === -1 ? '♭' : '') + q.d).join('');
-  return `<span class="note" data-mi="${mi}" data-hand="${hand}" data-ni="${ni}" title="第 ${mi + 1} 小節">
-    <span class="dots">${dotsTop}</span>
-    <span class="digit">${acc}${n.d}${extra}${dot}${dashes}</span>
-    ${under}
-    <span class="dots">${dotsBot}</span>
+function generatedLhNotes(measure, measureBeats) {
+  const m = String(measure.chord || '').match(/^([1-7])(m|maj7|m7|7|dim|aug|sus4)?/);
+  if (!m) return [];
+  const root = Number(m[1]);
+  const degreeAt = steps => {
+    const raw = root + steps;
+    return { d: ((raw - 1) % 7) + 1, o: -1 + Math.floor((raw - 1) / 7), a: 0 };
+  };
+  const pattern = [degreeAt(0), degreeAt(4), degreeAt(7), degreeAt(9)];
+  // 第三音的實際半音差由播放端 chordAccompaniment 處理；顯示以級數位置呈現生成伴奏
+  const count = Math.max(1, Math.round(measureBeats || 4));
+  return Array.from({ length: count }, (_, i) => ({ ...pattern[i % pattern.length], b: 1 }));
+}
+function noteHTML(n, mi, hand, ni, beatStart, generated) {
+  const pitches = [{ d: n.d, o: n.o || 0, a: n.a || 0 },
+    ...(n.p || []).map(q => ({ d: q.d, o: q.o || 0, a: q.a || 0 }))]
+    .sort((a, b) => ((b.d + b.o * 7 + b.a * 0.1) - (a.d + a.o * 7 + a.a * 0.1)));
+  const topOct = Math.max(0, ...pitches.map(q => q.o || 0));
+  const botOct = Math.max(0, ...pitches.map(q => -(q.o || 0)));
+  const dots = count => '<i></i>'.repeat(Math.min(count, 3));
+  const lines = n.b >= 1 ? 0 : n.b >= 0.4 ? 1 : n.b >= 0.2 ? 2 : 3;
+  const dotted = [0.375, 0.75, 1.5].some(v => Math.abs(n.b - v) < 0.001);
+  const dashCount = n.b >= 2 ? Math.max(0, Math.round(n.b) - 1) : 0;
+  const suffix = (dotted ? '<span class="suffix">·</span>' : '') +
+    (dashCount ? `<span class="dash">${'–'.repeat(Math.min(3, dashCount))}</span>` : '');
+  const hasAcc = pitches.some(q => q.a);
+  const stack = pitches.map((q, i) => {
+    const acc = q.a === 1 ? '<span class="acc">♯</span>' : q.a === -1 ? '<span class="acc">♭</span>' : '';
+    return `<span class="pitch">${acc}${q.d}${i === 0 ? suffix : ''}</span>`;
+  }).join('');
+  const grow = Math.max(n.b || 1, 0.25);
+  return `<span class="note${hasAcc ? ' has-acc' : ''}${generated ? ' generated' : ''}"
+      style="flex:${grow} 1 0" data-mi="${mi}" data-hand="${hand}" data-ni="${ni}"
+      data-beat="${beatStart || 0}" data-dur="${n.b || 1}" title="第 ${mi + 1} 小節">
+    <span class="note-main">
+      <span class="dots">${dots(topOct)}</span>
+      <span class="digit-stack">${stack}</span>
+      <span class="under">${'<i></i>'.repeat(lines)}</span>
+      <span class="dots bottom">${dots(botOct)}</span>
+    </span>
   </span>`;
 }
+function staffHTML(notes, mi, hand, generated) {
+  if (!notes.length) return '<span class="empty-hand">—</span>';
+  let beat = 0;
+  return notes.map((n, ni) => {
+    const html = noteHTML(n, mi, hand, ni, beat, generated);
+    beat += n.b || 1;
+    return html;
+  }).join('');
+}
+
 function openScore(id) {
   const s = state.scores.find(x => x.id === id);
   if (!s) return;
@@ -245,6 +336,7 @@ function openScore(id) {
   state.transpose = 0; state.tempo = s.tempo || 76; state.mode = 'all'; state.editing = false;
   document.body.classList.remove('editing');
   $('#btn-edit-mode').classList.remove('active');
+  $('#btn-edit-mode').textContent = '編輯';
   $('#edit-hint').hidden = true;
   $$('.track-mode').forEach(b => b.classList.toggle('active', b.dataset.mode === 'all'));
   renderScore();
@@ -256,19 +348,20 @@ function renderScore() {
   $('#score-title').textContent = s.title || '未命名';
   $('#score-subtitle').textContent =
     `${s.subtitle || ''}${s.subtitle ? ' · ' : ''}1=${s.keyName || 'C'} · ${s.timeNum}/${s.timeDen} · ${s.measures.length} 小節`;
-  const fav = $('#btn-fav');
-  fav.textContent = s.favorite ? '★' : '☆';
-  fav.classList.toggle('fav-on', !!s.favorite);
+  setFavButton();
   $('#transpose-val').textContent = (state.transpose > 0 ? '+' : '') + state.transpose;
-  $('#tempo-val').textContent = state.tempo;
-  $('#tempo-range').value = state.tempo;
+  syncTempoUI();
 
   const measures = sortedMeasures(s);
   // 段落列
   const sections = [];
   measures.forEach((m, i) => { if (m.section) sections.push({ name: m.section, idx: i }); });
+  if (!sections.length && measures.length) sections.push({ name: '全曲', idx: 0 });
+  sections.forEach((sec, i) => {
+    sec.length = (sections[i + 1] ? sections[i + 1].idx : measures.length) - sec.idx;
+  });
   $('#section-bar').innerHTML = sections.map((sec, i) =>
-    `<button data-section="${i}" data-idx="${sec.idx}">${esc(sec.name)}</button>`).join('');
+    `<button data-section="${i}" data-idx="${sec.idx}" style="flex:${Math.max(sec.length, 1)} 1 0">${esc(sec.name)}</button>`).join('');
   $$('#section-bar button').forEach(b => b.addEventListener('click', () => {
     Player.seekMeasure(Number(b.dataset.idx));
     scrollToMeasure(Number(b.dataset.idx));
@@ -282,16 +375,22 @@ function renderScore() {
       '。可用「加入下一頁照片」補上，順序不用排。';
   } else notice.hidden = true;
 
-  $('#measures').innerHTML = measures.map((m, i) => `
+  const measureBeats = (s.timeNum || 4) * (4 / (s.timeDen || 4));
+  $('#measures').innerHTML = measures.map((m, i) => {
+    const generated = !m.lh.length && !!m.chord;
+    const lhNotes = generated ? generatedLhNotes(m, measureBeats) : m.lh;
+    return `
     <div class="measure" id="measure-${i}" data-idx="${i}">
       <div class="measure-head">
         <span class="num">${m.number || i + 1}</span>
-        ${m.section ? `<span class="section">${esc(m.section)}</span>` : ''}
-        ${m.chord ? `<span class="chord">${esc(m.chord)}</span>` : ''}
+        <span class="section">${m.section ? esc(m.section) : ''}</span>
+        <span class="head-balance"></span>
       </div>
-      <div class="staff rh ${state.mode === 'no-melody' ? 'dim' : ''}">${m.rh.map((n, ni) => noteHTML(n, i, 'rh', ni)).join('') || '<span class="hint">（空）</span>'}</div>
-      <div class="staff lh ${state.mode === 'no-accomp' ? 'dim' : ''}">${m.lh.map((n, ni) => noteHTML(n, i, 'lh', ni)).join('') || '<span class="hint">（依和弦生成伴奏）</span>'}</div>
-    </div>`).join('');
+      <div class="staff rh ${state.mode === 'no-melody' ? 'dim' : ''}">${staffHTML(m.rh, i, 'rh', false)}</div>
+      <div class="chord-row">${m.chord ? `<span class="chord">${esc(m.chord)}</span>` : ''}${generated ? '<span class="generated-badge">生成伴奏</span>' : ''}</div>
+      <div class="staff lh ${generated ? 'generated' : ''} ${state.mode === 'no-accomp' ? 'dim' : ''}">${staffHTML(lhNotes, i, 'lh', generated)}</div>
+    </div>`;
+  }).join('');
   $('#original-images').innerHTML = (s.images || []).map(src =>
     `<img src="${src}" alt="簡譜原圖">`).join('') ||
     '<p class="hint">這首譜沒有保存原圖。</p>';
@@ -305,7 +404,9 @@ function scrollToMeasure(idx) {
 /* ================= 音符編輯 ================= */
 let editCtx = null; // {mi, hand, ni}
 function bindNoteEditors() {
-  $$('#measures .note').forEach(el => el.addEventListener('click', () => {
+  $$('#measures .note:not(.generated)').forEach(el => el.addEventListener('click', () => {
+    $$('#measures .note.selected').forEach(x => x.classList.remove('selected'));
+    el.classList.add('selected');
     openNoteEditor(Number(el.dataset.mi), el.dataset.hand, Number(el.dataset.ni));
   }));
 }
@@ -949,7 +1050,7 @@ const Player = {
     if (this.nextEventIdx < 0) this.nextEventIdx = this.events.length;
     this.nextClickBeat = Math.ceil(this.startBeat);
     this.playing = true;
-    $('#btn-play').textContent = '⏸';
+    setPlayIcon(true);
     clearInterval(this.schedulerTimer); clearInterval(this.uiTimer);
     this.schedulerTimer = setInterval(() => this.schedule(), 90);
     this.uiTimer = setInterval(() => this.updateUI(), 120);
@@ -995,7 +1096,7 @@ const Player = {
     this.positionBeat = clamp(this.currentBeat(), 0, this.totalBeats);
     this.playing = false;
     clearInterval(this.schedulerTimer); clearInterval(this.uiTimer);
-    $('#btn-play').textContent = '▶';
+    setPlayIcon(false);
     this.updateUI();
   },
   stop() {
@@ -1003,7 +1104,7 @@ const Player = {
     this.playing = false;
     this.positionBeat = 0;
     clearInterval(this.schedulerTimer); clearInterval(this.uiTimer);
-    const btn = $('#btn-play'); if (btn) btn.textContent = '▶';
+    setPlayIcon(false);
     $$('.measure.playing').forEach(el => el.classList.remove('playing'));
   },
   seekBeat(beat) {
@@ -1026,8 +1127,10 @@ const Player = {
     $('#seek').value = this.totalBeats ? Math.round(beat / this.totalBeats * 1000) : 0;
     const idx = this.measureIndexAt(beat);
     const measures = sortedMeasures(this.score);
+    let sectionName = '';
+    measures.forEach((m, i) => { if (m.section && i <= idx) sectionName = m.section; });
     $('#now-measure').textContent = measures.length
-      ? `· 第 ${measures[idx].number || idx + 1} 小節` : '';
+      ? `第 ${measures[idx].number || idx + 1} / ${measures.length} 小節${sectionName ? ' · ' + sectionName : ''}` : '';
     $$('.measure').forEach((el, i) => {
       const on = i === idx && (this.playing || beat > 0);
       if (on && !el.classList.contains('playing')) {
@@ -1035,9 +1138,23 @@ const Player = {
         if (this.playing) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       } else if (!on) el.classList.remove('playing');
     });
+    // 目前音符全綠：只檢查目前小節，避免整首譜重繪
+    const beatInMeasure = beat - idx * this.measureBeats;
+    $$('#measures .note.now').forEach(el => {
+      if (Number(el.dataset.mi) !== idx) el.classList.remove('now');
+    });
+    const currentMeasure = $('#measure-' + idx);
+    if (currentMeasure) {
+      $$('.note', currentMeasure).forEach(el => {
+        const start = Number(el.dataset.beat || 0);
+        const dur = Number(el.dataset.dur || 1);
+        el.classList.toggle('now', this.playing && beatInMeasure >= start && beatInMeasure < start + dur);
+      });
+    }
     // 段落列高亮
     let activeSec = -1;
     measures.forEach((m, i) => { if (m.section && i <= idx) activeSec++; });
+    if (activeSec < 0 && measures.length) activeSec = 0;
     $$('#section-bar button').forEach((b, i) => b.classList.toggle('active', i === activeSec));
   }
 };
@@ -1055,9 +1172,37 @@ function openSettings() {
   $('#settings-panel').hidden = false;
 }
 
+function syncTempoUI() {
+  $('#tempo-val').textContent = state.tempo;
+  $('#tempo-sheet-val').textContent = state.tempo;
+  $('#tempo-range').value = state.tempo;
+  const base = state.current ? (state.current.tempo || state.tempo) : state.tempo;
+  $$('[data-tempo-pct]').forEach(btn => {
+    const target = clamp(Math.round(base * Number(btn.dataset.tempoPct) / 100), 40, 180);
+    btn.classList.toggle('active', target === state.tempo);
+  });
+}
+function setTempo(v) {
+  state.tempo = clamp(Math.round(Number(v) || state.tempo), 40, 180);
+  syncTempoUI();
+  if (Player.playing) { Player.pause(); Player.play(); }
+  else Player.updateUI();
+}
+
 /* ================= 事件綁定 ================= */
 function bindEvents() {
-  $('#btn-home').addEventListener('click', () => { renderLibrary(); show('library'); });
+  $('#search-input').addEventListener('input', e => {
+    state.libraryQuery = e.target.value;
+    state.pendingDeleteId = null;
+    renderLibrary();
+  });
+  $('#btn-fav-filter').addEventListener('click', e => {
+    state.favOnly = !state.favOnly;
+    e.currentTarget.classList.toggle('active', state.favOnly);
+    e.currentTarget.setAttribute('aria-pressed', String(state.favOnly));
+    state.pendingDeleteId = null;
+    renderLibrary();
+  });
   $$('[data-back]').forEach(b => b.addEventListener('click', () => { renderLibrary(); show('library'); }));
   $$('[data-close]').forEach(b => b.addEventListener('click', () => { $('#' + b.dataset.close).hidden = true; }));
   $$('.sheet').forEach(sheet => sheet.addEventListener('click', e => {
@@ -1139,12 +1284,17 @@ function bindEvents() {
     $('#transpose-val').textContent = (state.transpose > 0 ? '+' : '') + state.transpose;
     if (Player.playing) { Player.pause(); Player.play(); }
   }
-  $('#tempo-range').addEventListener('input', e => {
-    state.tempo = Number(e.target.value);
-    $('#tempo-val').textContent = state.tempo;
-    if (Player.playing) { Player.pause(); Player.play(); }
-    else Player.updateUI();
+  $('#btn-tempo-open').addEventListener('click', () => {
+    syncTempoUI();
+    $('#tempo-panel').hidden = false;
   });
+  $('#tempo-range').addEventListener('input', e => setTempo(e.target.value));
+  $('#tempo-down').addEventListener('click', () => setTempo(state.tempo - 1));
+  $('#tempo-up').addEventListener('click', () => setTempo(state.tempo + 1));
+  $$('[data-tempo-pct]').forEach(btn => btn.addEventListener('click', () => {
+    const base = state.current ? (state.current.tempo || state.tempo) : state.tempo;
+    setTempo(base * Number(btn.dataset.tempoPct) / 100);
+  }));
   $$('.track-mode').forEach(b => b.addEventListener('click', () => {
     state.mode = b.dataset.mode;
     $$('.track-mode').forEach(x => x.classList.toggle('active', x === b));
@@ -1169,6 +1319,7 @@ function bindEvents() {
     state.editing = !state.editing;
     document.body.classList.toggle('editing', state.editing);
     $('#btn-edit-mode').classList.toggle('active', state.editing);
+    $('#btn-edit-mode').textContent = state.editing ? '完成' : '編輯';
     $('#edit-hint').hidden = !state.editing;
     renderScore();
   });
@@ -1211,6 +1362,29 @@ function bindEvents() {
     Player.seekBeat(Number(e.target.value) / 1000 * Player.totalBeats);
   });
   $('#btn-tracks').addEventListener('click', () => { $('#tracks-panel').hidden = false; });
+  $('#btn-restart-section').addEventListener('click', () => {
+    if (!state.current) return;
+    const measures = sortedMeasures(state.current);
+    const idx = Player.measureIndexAt(Player.currentBeat());
+    let start = idx;
+    while (start > 0 && !measures[start].section) start--;
+    Player.seekMeasure(start);
+    scrollToMeasure(start);
+  });
+  $('#btn-landscape').addEventListener('click', async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        return;
+      }
+      await document.documentElement.requestFullscreen();
+      if (screen.orientation && screen.orientation.lock) {
+        await screen.orientation.lock('landscape');
+      }
+    } catch (e) {
+      toast('此裝置不支援由網頁切換橫屏，請旋轉手機');
+    }
+  });
   ['vol-rh', 'vol-lh', 'vol-click'].forEach(id =>
     $('#' + id).addEventListener('input', () => Player.applyVolumes()));
   $('#btn-mute-all').addEventListener('click', e => {
@@ -1224,6 +1398,8 @@ function bindEvents() {
 /* ================= 啟動 ================= */
 (async function init() {
   captureInviteCodeFromUrl();
+  setPlayIcon(false);
+  setFavButton();
   bindEvents();
   state.scores = await loadScores();
   if (!state.scores.length) {
