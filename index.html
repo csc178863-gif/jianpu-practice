@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>簡譜練習空間</title>
+<meta name="description" content="上傳簡譜照片，AI 辨識成可彈奏的譜面；消主旋律／消伴奏，練習鋼琴。">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <button id="btn-home" class="icon-btn" title="回譜庫" aria-label="回譜庫">🎹</button>
+  <div class="topbar-title">
+    <div class="app-name">簡譜練習空間</div>
+    <div class="app-sub">上傳簡譜 · AI 辨識 · 分軌練習</div>
+  </div>
+  <button id="btn-settings" class="icon-btn" title="邀請碼／API 金鑰設定" aria-label="邀請碼／API 金鑰設定">⚙️</button>
+</header>
+
+<main>
+  <!-- ===== 譜庫 ===== -->
+  <section id="view-library">
+    <div class="library-head">
+      <h1>我的譜庫</h1>
+      <button id="btn-new" class="btn primary">＋ 上傳簡譜</button>
+    </div>
+    <p class="hint" id="library-hint">上傳簡譜照片即可辨識，不需要填任何金鑰。</p>
+    <div id="score-list" class="score-list"></div>
+    <p id="library-empty" class="empty" hidden>譜庫是空的，上傳第一首簡譜吧。</p>
+  </section>
+
+  <!-- ===== 上傳 / 辨識 ===== -->
+  <section id="view-upload" hidden>
+    <button class="btn ghost back" data-back>‹ 返回</button>
+    <h1 id="upload-title">上傳簡譜</h1>
+    <label class="field">曲名（可留空，辨識後自動填）
+      <input id="upload-name" type="text" placeholder="例如：蝶戀">
+    </label>
+    <div class="pick-row">
+      <label class="btn primary file-btn">選擇照片（可分次累加）
+        <input id="file-input" type="file" accept="image/*" multiple hidden>
+      </label>
+      <span id="pick-count" class="hint">尚未選擇</span>
+    </div>
+    <div id="pick-list" class="pick-list"></div>
+    <p class="hint">照片順序不用排：辨識會讀譜上淡淡的小節編號，自動組裝、合併重疊、跳過重複頁。照片會送到辨識服務（站長的代理伺服器，或你自備金鑰時直接送 Google）進行辨識。</p>
+    <div class="row">
+      <button id="btn-start-recognize" class="btn primary big" disabled>開始辨識</button>
+      <button id="btn-resume" class="btn big" hidden>繼續辨識</button>
+    </div>
+    <div id="progress-box" class="progress-box" hidden>
+      <div id="progress-text" class="progress-text"></div>
+      <div class="progress-bar"><div id="progress-fill"></div></div>
+      <div id="progress-log" class="progress-log"></div>
+    </div>
+  </section>
+
+  <!-- ===== 譜面 ===== -->
+  <section id="view-score" hidden>
+    <div class="score-head">
+      <button class="btn ghost back" data-back>‹ 譜庫</button>
+      <div class="score-titles">
+        <h1 id="score-title"></h1>
+        <div id="score-subtitle" class="hint"></div>
+      </div>
+      <button id="btn-fav" class="icon-btn" title="收藏" aria-label="收藏">☆</button>
+      <button id="btn-edit-mode" class="btn">✏️ 編輯</button>
+    </div>
+
+    <div class="controls">
+      <div class="ctl">
+        <label>移調</label>
+        <div class="stepper">
+          <button id="transpose-down" aria-label="降半音">−</button>
+          <span id="transpose-val">0</span>
+          <button id="transpose-up" aria-label="升半音">＋</button>
+        </div>
+      </div>
+      <div class="ctl">
+        <label>拍速 <span id="tempo-val"></span></label>
+        <input id="tempo-range" type="range" min="40" max="180" step="1">
+      </div>
+      <div class="ctl toggle-ctl">
+        <button id="view-jianpu" class="seg active">123 簡譜</button>
+        <button id="view-original" class="seg">原圖</button>
+      </div>
+    </div>
+
+    <div class="track-modes" role="group" aria-label="練習模式">
+      <button class="track-mode active" data-mode="all">全部聲音<br><small>雙手一起聽</small></button>
+      <button class="track-mode" data-mode="no-melody">消主旋律<br><small>留伴奏 · 練右手</small></button>
+      <button class="track-mode" data-mode="no-accomp">消伴奏<br><small>留主旋律 · 練左手</small></button>
+    </div>
+
+    <div id="section-bar" class="section-bar"></div>
+    <div id="score-notice" class="notice" hidden></div>
+    <div id="measures" class="measures"></div>
+    <div id="original-images" class="original-images" hidden></div>
+
+    <div class="score-actions">
+      <button id="btn-add-pages" class="btn">＋ 加入下一頁照片</button>
+      <button id="btn-rename" class="btn">重新命名</button>
+      <button id="btn-delete" class="btn danger">刪除</button>
+    </div>
+    <p class="hint" id="edit-hint" hidden>編輯模式：點任一音符即可修正，修改會自動儲存。</p>
+  </section>
+</main>
+
+<!-- ===== 播放列 ===== -->
+<footer id="player" hidden>
+  <button id="btn-play" class="play-btn" aria-label="播放／暫停">▶</button>
+  <div class="player-main">
+    <div class="player-time"><span id="time-cur">0:00</span> / <span id="time-total">0:00</span>
+      <span id="now-measure" class="hint"></span></div>
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="播放進度">
+  </div>
+  <button id="btn-tracks" class="btn">音軌</button>
+</footer>
+
+<!-- ===== 音軌面板 ===== -->
+<div id="tracks-panel" class="sheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head"><h2>音軌</h2><button class="icon-btn" data-close="tracks-panel">✕</button></div>
+    <label class="field">右手（主旋律）音量 <input id="vol-rh" type="range" min="0" max="100" value="90"></label>
+    <label class="field">左手（伴奏）音量 <input id="vol-lh" type="range" min="0" max="100" value="75"></label>
+    <label class="field">節拍器音量 <input id="vol-click" type="range" min="0" max="100" value="50"></label>
+    <div class="row wrap">
+      <label class="check"><input type="checkbox" id="opt-metronome"> 節拍器</label>
+      <label class="check"><input type="checkbox" id="opt-countin" checked> 預備拍</label>
+      <label class="check"><input type="checkbox" id="opt-loop-section"> 段落循環</label>
+      <label class="check"><input type="checkbox" id="opt-loop-all"> 全曲循環</label>
+      <button id="btn-mute-all" class="btn">全部靜音</button>
+    </div>
+    <p class="hint">鋼琴音源：Salamander Grand Piano（Yamaha C5 實錄取樣，Alexander Holm，CC BY 3.0），經 Tone.js 公開 CDN 載入；載入失敗時自動改用合成音。</p>
+  </div>
+</div>
+
+<!-- ===== 設定 ===== -->
+<div id="settings-panel" class="sheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head"><h2>設定（邀請碼／自備金鑰）</h2><button class="icon-btn" data-close="settings-panel">✕</button></div>
+    <p class="hint" id="settings-intro">一般使用不需要填金鑰：本站已設定辨識代理，照片送到站長的代理伺服器辨識。若站長有設邀請碼，請填在下方（輸入一次就會記住，只有受邀的朋友能使用站長的辨識額度）。自備金鑰是進階選項——若你想用自己的 Google Gemini 金鑰（例如站長額度用完時），填入後會改用你的金鑰，金鑰只存在你這台裝置的瀏覽器（localStorage），照片由瀏覽器直接送到 Google。</p>
+    <label class="field">邀請碼
+      <input id="invite-code" type="text" placeholder="站長給你的邀請碼" autocomplete="off">
+    </label>
+    <label class="field">Gemini API 金鑰（進階，可留空）
+      <input id="api-key" type="password" placeholder="AIza…" autocomplete="off">
+    </label>
+    <label class="field">模型
+      <input id="api-model" type="text" value="gemini-2.5-flash">
+    </label>
+    <p class="hint">免費金鑰申請：到 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> 登入後點「Create API key」即可，免費額度足夠日常辨識。</p>
+    <div class="row">
+      <button id="btn-save-settings" class="btn primary">儲存</button>
+      <button id="btn-clear-invite" class="btn danger">清除邀請碼</button>
+      <button id="btn-clear-key" class="btn danger">清除金鑰</button>
+    </div>
+    <p id="settings-msg" class="hint"></p>
+  </div>
+</div>
+
+<!-- ===== 邀請碼 ===== -->
+<div id="invite-panel" class="sheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head"><h2>輸入邀請碼</h2></div>
+    <p class="hint" id="invite-msg">本站辨識需要邀請碼。請輸入站長給你的邀請碼，輸入一次就會記住。</p>
+    <label class="field">邀請碼
+      <input id="invite-input" type="text" placeholder="例如：piano2027" autocomplete="off">
+    </label>
+    <div class="row">
+      <button id="btn-invite-save" class="btn primary">儲存並繼續辨識</button>
+      <button id="btn-invite-cancel" class="btn">取消</button>
+    </div>
+    <p class="hint">沒有邀請碼也可以先播放內建示範譜練習；辨識新譜需要邀請碼，或在 ⚙️ 自備 Gemini 金鑰。</p>
+  </div>
+</div>
+
+<!-- ===== 音符編輯 ===== -->
+<div id="note-editor" class="sheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head"><h2 id="note-editor-title">修正音符</h2><button class="icon-btn" data-close="note-editor">✕</button></div>
+    <div class="field">音階數字（0＝休止）
+      <div class="btn-grid" id="edit-degree"></div>
+    </div>
+    <div class="field">高低音點
+      <div class="btn-grid" id="edit-octave"></div>
+    </div>
+    <div class="field">升降記號
+      <div class="btn-grid" id="edit-accidental"></div>
+    </div>
+    <div class="field">時值（拍）
+      <div class="btn-grid" id="edit-duration"></div>
+    </div>
+    <div class="row">
+      <button id="btn-note-delete" class="btn danger">刪除此音</button>
+      <button id="btn-note-add" class="btn">在此後加一音</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

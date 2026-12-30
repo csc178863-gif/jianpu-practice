@@ -1,0 +1,22 @@
+name = "jianpu-recognize"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+# 改成你的 GitHub Pages 來源（只填網域，不要加路徑）；多個來源用逗號分隔
+ALLOWED_ORIGIN = "https://你的帳號.github.io"
+GEMINI_MODEL = "gemini-2.5-flash"
+DAILY_CAP = "300"
+PER_IP_PER_MIN = "20"
+MAX_IMAGE_BYTES = "4000000"
+
+# 金鑰與邀請碼不要寫在這裡！用 secret 設定：
+#   npx wrangler secret put GEMINI_API_KEY
+#   npx wrangler secret put INVITE_CODE     # 站長自訂邀請碼，只有帶正確邀請碼的人能辨識；
+#                                            # 不設定則任何人都能用你的額度辨識（不建議）
+
+# 可選：綁 KV 讓每日上限跨 isolate 精確計算
+# 先執行 npx wrangler kv namespace create RATE_KV，再把下面三行取消註解並填入 id
+# [[kv_namespaces]]
+# binding = "RATE_KV"
+# id = "貼上建立後得到的 id"

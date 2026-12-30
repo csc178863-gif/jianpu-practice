@@ -1,0 +1,10 @@
+# 本機與工具產物
+node_modules/
+.wrangler/
+.dev.vars
+*.log
+.DS_Store
+
+# 千萬不要提交 API 金鑰
+.env
+.env.*
