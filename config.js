@@ -3,5 +3,5 @@
 // 例：RECOGNITION_PROXY_URL: 'https://jianpu-recognize.你的帳號.workers.dev'
 // 留空時，訪客需在設定裡自備 Gemini API 金鑰（進階模式）。
 window.JIANPU_CONFIG = {
-  RECOGNITION_PROXY_URL: ''
+  RECOGNITION_PROXY_URL: 'https://jianpu-practice.csc178863.workers.dev'
 };
